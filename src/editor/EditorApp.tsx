@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -114,6 +115,8 @@ export function EditorApp() {
   const [pinned, setPinned] = useState(true);
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  /** 应用版本：取自打包配置（tauri.conf.json / bundle），不写死 */
+  const [appVersion, setAppVersion] = useState("");
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
@@ -135,6 +138,21 @@ export function EditorApp() {
   useEffect(() => {
     notesRef.current = notes;
   }, [notes]);
+
+  // 版本来自 Tauri 打包信息，随构建更新；获取失败时不展示（不退回写死值）
+  useEffect(() => {
+    let cancelled = false;
+    void getVersion()
+      .then((version) => {
+        if (!cancelled) setAppVersion(version);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const syncBold = () => {
@@ -863,6 +881,14 @@ export function EditorApp() {
                   <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
                 </svg>
               </button>
+              {appVersion ? (
+                <span
+                  className="sidebar-version"
+                  title={`${t(locale, "appName")} v${appVersion}`}
+                >
+                  v{appVersion}
+                </span>
+              ) : null}
             </div>
           </aside>
         ) : null}

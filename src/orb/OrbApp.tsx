@@ -29,6 +29,12 @@ import { useHoverExpand } from "./useHoverExpand";
 import "./OrbApp.css";
 
 const DRAG_THRESHOLD = 4;
+/**
+ * 原生拖拽结束的判定静默时长。
+ * Windows 上 startDragging 后 pointerup 可能收不到，用窗口 moved 静默兜底；
+ * 展开态拖拽必须等真正结束再缩窗，否则会跳回旧锚点。
+ */
+const DRAG_END_QUIET_MS = 450;
 
 /** 等两帧，确保隐藏态已合成，再改原生窗（否则 OS 会把旧画面拉伸到大窗左上角）。 */
 function waitPaint(): Promise<void> {
@@ -89,6 +95,12 @@ export function OrbApp() {
     startX: number;
     startY: number;
   } | null>(null);
+  /** 退场动画结束但拖拽还没结束：先记下，等 drag 收尾后再缩窗 */
+  const collapsePendingRef = useRef(false);
+  /** 拖拽已结束、但新位置还没写入 settings：期间仍不能缩窗 */
+  const dragFinalizingRef = useRef(false);
+  /** 窗口移动静默 → 判定拖拽结束的定时器 */
+  const dragEndTimerRef = useRef<number | null>(null);
   const expandedRef = useRef(false);
   const settingsRef = useRef<AppSettings | null>(null);
   const fanLayoutRef = useRef(fanLayout);
@@ -250,6 +262,12 @@ export function OrbApp() {
 
   const finishCollapseShell = useCallback(() => {
     if (expandedRef.current) return;
+    // 展开态拖拽中不缩窗：collapseFan 用 settings 旧锚点，会把球拉回拖拽前的位置。
+    // 先挂起，等 finishDrag 持久化新位置后再收。
+    if (dragRef.current?.dragged || dragFinalizingRef.current) {
+      collapsePendingRef.current = true;
+      return;
+    }
     void (async () => {
       try {
         flushSync(() => {
@@ -291,6 +309,66 @@ export function OrbApp() {
     }
   }, []);
 
+  const clearDragEndTimer = useCallback(() => {
+    if (dragEndTimerRef.current != null) {
+      window.clearTimeout(dragEndTimerRef.current);
+      dragEndTimerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * 原生拖拽收尾：先把球的新锚点写进 settings，再补做被挂起的缩窗。
+   * 顺序不能反——collapseFan 只认 settings 锚点。
+   */
+  const finishDrag = useCallback(async () => {
+    const drag = dragRef.current;
+    if (!drag?.dragged || dragFinalizingRef.current) return;
+    dragFinalizingRef.current = true;
+    dragRef.current = null;
+    clearDragEndTimer();
+    try {
+      await persistOrbPosition();
+    } finally {
+      dragFinalizingRef.current = false;
+    }
+    if (collapsePendingRef.current) {
+      collapsePendingRef.current = false;
+      finishCollapseShell();
+    }
+  }, [clearDragEndTimer, finishCollapseShell, persistOrbPosition]);
+
+  /** 每次窗口移动都把「拖拽结束」判定往后推；真正松手后才静默到期。 */
+  const scheduleDragEnd = useCallback(() => {
+    clearDragEndTimer();
+    dragEndTimerRef.current = window.setTimeout(() => {
+      dragEndTimerRef.current = null;
+      void finishDrag();
+    }, DRAG_END_QUIET_MS);
+  }, [clearDragEndTimer, finishDrag]);
+
+  // Windows 上原生拖拽会吞掉 pointerup：用窗口 moved 静默兜底拖拽结束。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWindow()
+      .onMoved(() => {
+        // 只认拖拽期间的移动；展开/收起改窗也会触发 moved
+        if (dragRef.current?.dragged) scheduleDragEnd();
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      clearDragEndTimer();
+    };
+  }, [clearDragEndTimer, scheduleDragEnd]);
+
   const orbCx = shellExpanded ? fanLayout.orbLocalX : ORB_IDLE_SIZE / 2;
   const orbCy = shellExpanded ? fanLayout.orbLocalY : ORB_IDLE_SIZE / 2;
   const fanHitRadius =
@@ -303,6 +381,7 @@ export function OrbApp() {
 
   const onPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
+    collapsePendingRef.current = false;
     dragRef.current = {
       active: true,
       dragged: false,
@@ -331,15 +410,16 @@ export function OrbApp() {
 
   const onPointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
-    dragRef.current = null;
     if (!drag?.active) return;
     if (event.button !== 0) return;
 
     if (drag.dragged) {
-      void persistOrbPosition();
+      // 统一走 finishDrag：先存新位置，再补做拖拽期间挂起的缩窗
+      void finishDrag();
       return;
     }
 
+    dragRef.current = null;
     event.preventDefault();
     if (expandedRef.current) {
       void openEditor({ mode: "create" }).then(() => collapseNow());
@@ -417,10 +497,12 @@ export function OrbApp() {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={() => {
-            const drag = dragRef.current;
-            dragRef.current = null;
-            if (drag?.dragged) {
-              void persistOrbPosition();
+            // 取消可能恰好发生在 startDragging 的瞬间，不能立即当成拖拽结束；
+            // 交给窗口 moved 静默判定，避免拖拽中途缩窗。
+            if (dragRef.current?.dragged) {
+              scheduleDragEnd();
+            } else {
+              dragRef.current = null;
             }
           }}
           aria-label={expanded ? t(locale, "newNote") : t(locale, "notes")}
