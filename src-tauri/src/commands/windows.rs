@@ -70,6 +70,8 @@ fn create_note_editor_window(app: &AppHandle, note_id: &str) -> AppResult<Webvie
         .resizable(true)
         .visible(false)
         .always_on_top(true)
+        // 仅托盘展示，不开任务栏按钮（Windows）
+        .skip_taskbar(true)
         .disable_drag_drop_handler();
     let win = with_platform_titlebar(builder)
         .build()
@@ -101,6 +103,8 @@ fn focus_editor_window(win: &WebviewWindow) -> AppResult<()> {
     win.set_focus()?;
     // show/focus 后再钉一次：Overlay 窗创建后偶发仍可拖，正文拖选会整窗左右晃
     crate::platform::pin_window_movable(win);
+    // Windows：只在托盘展示，不占任务栏
+    crate::platform::keep_off_taskbar(win);
     Ok(())
 }
 
@@ -127,7 +131,9 @@ fn settings_window(app: &AppHandle) -> AppResult<WebviewWindow> {
         .inner_size(420.0, 560.0)
         .resizable(false)
         .visible(false)
-        .always_on_top(true);
+        .always_on_top(true)
+        // 仅托盘展示，不开任务栏按钮（Windows）
+        .skip_taskbar(true);
     let win = with_platform_titlebar(builder)
         .build()
         .map_err(|err| AppError::Message(format!("recreate settings window failed: {err}")))?;
@@ -230,6 +236,8 @@ pub fn settings_open_inner(app: &AppHandle) -> AppResult<()> {
     let _ = win.unminimize();
     win.show()?;
     win.set_focus()?;
+    // Windows：设置窗同样只留托盘图标
+    platform::keep_off_taskbar(&win);
     Ok(())
 }
 

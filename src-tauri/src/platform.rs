@@ -20,6 +20,19 @@ fn activate_macos_app() -> Result<(), String> {
     Ok(())
 }
 
+/// Windows：便签/设置窗只在托盘展示，不占任务栏。
+/// show / set_focus 后扩展样式偶发被重置，这里再确认一次；macOS 无此概念，直接不动。
+pub fn keep_off_taskbar(win: &WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let _ = win.set_skip_taskbar(true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win;
+    }
+}
+
 /// 禁止「正文拖选带动窗口」，顶部仍可由前端 `startDragging` 主动拖移。
 /// - macOS：`NSWindow.setMovable(false)`（关掉 Overlay 系统拖动区，避免选字晃窗）
 /// - Windows：无边框窗没有原生拖动区，拖窗只走前端 `startDragging`；
