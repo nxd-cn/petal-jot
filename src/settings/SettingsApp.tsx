@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -6,6 +6,7 @@ import { getSettings, setSettings } from "../shared/api/settings";
 import { DEFAULT_NOTE_COLOR, MAX_PETAL_COUNT, MIN_PETAL_COUNT } from "../shared/constants";
 import { DEFAULT_LOCALE, normalizeLocale, t, type Locale } from "../shared/i18n";
 import { displayNoteColor } from "../shared/noteColor";
+import { IS_WINDOWS } from "../shared/platform";
 import type { AppSettings } from "../shared/types";
 import { WindowControls } from "../shared/WindowControls";
 import "./SettingsApp.css";
@@ -22,6 +23,33 @@ async function applyChromeColor(hex: string) {
   }
 }
 
+const BOOT_RETRY_COUNT = 8;
+const BOOT_RETRY_STEP_MS = 150;
+const IPC_TIMEOUT_MS = 1500;
+
+/**
+ * Windows WebView2 启动时 invoke 偶发未就绪，可能拒绝甚至一直挂起；
+ * 加超时后才能落到重试分支，避免设置窗永远停在「加载中」。
+ */
+function getSettingsWithTimeout(): Promise<AppSettings> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(
+      () => reject(new Error("settings_get timeout")),
+      IPC_TIMEOUT_MS,
+    );
+    getSettings().then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /**
  * 设置页：与主界面同一纸面风格；花瓣数量与系统语言。
  */
@@ -29,16 +57,68 @@ export function SettingsApp() {
   const [settings, setLocal] = useState<AppSettings | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const settingsRef = useRef<AppSettings | null>(null);
   const locale: Locale = normalizeLocale(settings?.locale ?? DEFAULT_LOCALE);
   const chromeColor = displayNoteColor(DEFAULT_NOTE_COLOR);
 
+  // Windows 上设置窗随启动隐藏加载，首帧 IPC 可能未就绪；短重试直到拿到设置。
+  // macOS 保持原有一次性读取，不受该兜底影响。
+  useEffect(() => {
+    if (!IS_WINDOWS) {
+      void getSettings()
+        .then(setLocal)
+        .catch(() => {
+          setStatus(t(DEFAULT_LOCALE, "loadFailed"));
+        });
+      return;
+    }
+
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    setStatus("");
+
+    const attempt = async (index: number) => {
+      if (cancelled) return;
+      try {
+        const next = await getSettingsWithTimeout();
+        if (cancelled) return;
+        settingsRef.current = next;
+        setLocal(next);
+      } catch {
+        if (cancelled) return;
+        if (index + 1 < BOOT_RETRY_COUNT) {
+          retryTimer = window.setTimeout(
+            () => void attempt(index + 1),
+            BOOT_RETRY_STEP_MS * (index + 1),
+          );
+          return;
+        }
+        setStatus(t(DEFAULT_LOCALE, "loadFailed"));
+      }
+    };
+    void attempt(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer != null) window.clearTimeout(retryTimer);
+    };
+  }, [reloadKey]);
+
   useEffect(() => {
     void applyChromeColor(DEFAULT_NOTE_COLOR);
-    void getSettings()
-      .then(setLocal)
-      .catch(() => {
-        setStatus(t(DEFAULT_LOCALE, "loadFailed"));
-      });
+
+    // Windows：启动重试全部失败后，用户再次打开设置窗时补一次加载。
+    const onVisibility = () => {
+      if (
+        IS_WINDOWS &&
+        document.visibilityState === "visible" &&
+        !settingsRef.current
+      ) {
+        setReloadKey((key) => key + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     const unlistenClose = getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault();
@@ -49,6 +129,7 @@ export function SettingsApp() {
       }
     });
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       void unlistenClose.then((fn) => fn());
     };
   }, []);
@@ -86,7 +167,20 @@ export function SettingsApp() {
           <WindowControls locale={DEFAULT_LOCALE} allowMaximize={false} />
         </header>
         <div className="settings-body">
-          <div className="settings-loading">{t(DEFAULT_LOCALE, "loading")}</div>
+          {IS_WINDOWS && status ? (
+            <div className="settings-load-error">
+              <span>{status}</span>
+              <button
+                type="button"
+                className="backup-btn"
+                onClick={() => setReloadKey((key) => key + 1)}
+              >
+                {t(DEFAULT_LOCALE, "retry")}
+              </button>
+            </div>
+          ) : (
+            <div className="settings-loading">{t(DEFAULT_LOCALE, "loading")}</div>
+          )}
         </div>
       </div>
     );

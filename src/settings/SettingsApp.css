@@ -73,6 +73,14 @@ html.os-windows .settings-titlebar .window-controls {
   color: #94a3b8;
 }
 
+.settings-load-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
 .settings-field {
   display: grid;
   gap: 8px;
